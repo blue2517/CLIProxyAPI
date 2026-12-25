@@ -4,10 +4,12 @@ import (
 	"testing"
 
 	"github.com/MoeForge/moego/ojson"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/modelconfig"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/thinking"
 	_ "github.com/router-for-me/CLIProxyAPI/v8/internal/thinking/provider/claude"
 	_ "github.com/router-for-me/CLIProxyAPI/v8/internal/thinking/provider/codex"
+	_ "github.com/router-for-me/CLIProxyAPI/v8/internal/thinking/provider/gemini"
 	_ "github.com/router-for-me/CLIProxyAPI/v8/internal/thinking/provider/openai"
 )
 
@@ -438,4 +440,77 @@ func TestApplyThinkingWithModelInfoUsesOriginalResponsesEffort(t *testing.T) {
 	if got := ojson.GetBytes(out, "output_config.effort").String(); got != "max" {
 		t.Fatalf("output effort = %q, want max; body=%s", got, out)
 	}
+}
+
+func TestApplyThinkingWithModelInfoPreservesUnknownGeminiThinkingConfig(t *testing.T) {
+	info := modelconfig.ResolveModelInfo("gemini-helium", "gemini", nil)
+
+	t.Run("native gemini includeThoughts only", func(t *testing.T) {
+		body := []byte(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"thinkingConfig":{"includeThoughts":true}}}`)
+		out, err := thinking.ApplyThinkingWithModelInfo(body, body, "gemini-helium", "gemini", "gemini", "gemini", info)
+		if err != nil {
+			t.Fatalf("ApplyThinkingWithModelInfo() error = %v", err)
+		}
+		if got := ojson.GetBytes(out, "generationConfig.thinkingConfig.includeThoughts"); !got.Exists() || !got.Bool() {
+			t.Fatalf("includeThoughts stripped or false; body=%s", out)
+		}
+	})
+
+	t.Run("native gemini thinkingLevel and includeThoughts", func(t *testing.T) {
+		body := []byte(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"thinkingConfig":{"thinkingLevel":"high","includeThoughts":true}}}`)
+		out, err := thinking.ApplyThinkingWithModelInfo(body, body, "gemini-helium", "gemini", "gemini", "gemini", info)
+		if err != nil {
+			t.Fatalf("ApplyThinkingWithModelInfo() error = %v", err)
+		}
+		if got := ojson.GetBytes(out, "generationConfig.thinkingConfig.thinkingLevel").String(); got != "high" {
+			t.Fatalf("thinkingLevel = %q, want high; body=%s", got, out)
+		}
+		if ojson.GetBytes(out, "generationConfig.thinkingConfig.thinkingBudget").Exists() {
+			t.Fatalf("native thinkingLevel unexpectedly rewritten to thinkingBudget; body=%s", out)
+		}
+		if got := ojson.GetBytes(out, "generationConfig.thinkingConfig.includeThoughts"); !got.Exists() || !got.Bool() {
+			t.Fatalf("includeThoughts stripped or false; body=%s", out)
+		}
+	})
+
+	t.Run("native gemini thinkingBudget and includeThoughts", func(t *testing.T) {
+		body := []byte(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"thinkingConfig":{"thinkingBudget":8192,"includeThoughts":true}}}`)
+		out, err := thinking.ApplyThinkingWithModelInfo(body, body, "gemini-helium", "gemini", "gemini", "gemini", info)
+		if err != nil {
+			t.Fatalf("ApplyThinkingWithModelInfo() error = %v", err)
+		}
+		if got := ojson.GetBytes(out, "generationConfig.thinkingConfig.thinkingBudget").Int(); got != 8192 {
+			t.Fatalf("thinkingBudget = %d, want 8192; body=%s", got, out)
+		}
+		if got := ojson.GetBytes(out, "generationConfig.thinkingConfig.includeThoughts"); !got.Exists() || !got.Bool() {
+			t.Fatalf("includeThoughts stripped or false; body=%s", out)
+		}
+	})
+
+	t.Run("openai chat reasoning_effort to unknown gemini keeps thinkingConfig", func(t *testing.T) {
+		source := []byte(`{"model":"gemini-helium","messages":[{"role":"user","content":"hi"}],"reasoning_effort":"high"}`)
+		translated := []byte(`{"model":"gemini-helium","contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"thinkingConfig":{"thinkingLevel":"high"}}}`)
+		out, err := thinking.ApplyThinkingWithModelInfo(translated, source, "gemini-helium", "openai", "gemini", "gemini", info)
+		if err != nil {
+			t.Fatalf("ApplyThinkingWithModelInfo() error = %v", err)
+		}
+		if got := ojson.GetBytes(out, "generationConfig.thinkingConfig.thinkingBudget").Int(); got != 24576 {
+			t.Fatalf("thinkingBudget = %d, want 24576; body=%s", got, out)
+		}
+		if got := ojson.GetBytes(out, "generationConfig.thinkingConfig.includeThoughts"); !got.Exists() || !got.Bool() {
+			t.Fatalf("includeThoughts missing or false; body=%s", out)
+		}
+	})
+
+	t.Run("known static non-thinking model still strips thinkingConfig", func(t *testing.T) {
+		nonThinking := modelconfig.ResolveModelInfo("claude-3-5-haiku-20241022", "gemini", nil)
+		body := []byte(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"thinkingConfig":{"includeThoughts":true}}}`)
+		out, err := thinking.ApplyThinkingWithModelInfo(body, body, "claude-3-5-haiku-20241022", "gemini", "gemini", "gemini", nonThinking)
+		if err != nil {
+			t.Fatalf("ApplyThinkingWithModelInfo() error = %v", err)
+		}
+		if ojson.GetBytes(out, "generationConfig.thinkingConfig").Exists() {
+			t.Fatalf("known non-thinking model retained thinkingConfig; body=%s", out)
+		}
+	})
 }

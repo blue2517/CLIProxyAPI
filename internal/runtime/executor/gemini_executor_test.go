@@ -12,6 +12,7 @@ import (
 
 	"github.com/MoeForge/moego/ojson"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/modelconfig"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 	_ "github.com/router-for-me/CLIProxyAPI/v8/internal/translator"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
@@ -1934,5 +1935,92 @@ func TestGeminiAndVertexOpenAIStreamTruncationReturnsError(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestGeminiExecutorExecutePreservesThinkingConfigForUnknownConfiguredModel(t *testing.T) {
+	resolvedInfo := modelconfig.ResolveModelInfo("gemini-helium", "gemini", nil)
+
+	tests := []struct {
+		name           string
+		sourceFormat   sdktranslator.Format
+		payload        string
+		wantLevel      string
+		wantBudget     int64
+		wantIncludeSet bool
+	}{
+		{
+			name:           "native gemini includeThoughts only",
+			sourceFormat:   sdktranslator.FormatGemini,
+			payload:        `{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"thinkingConfig":{"includeThoughts":true}}}`,
+			wantIncludeSet: true,
+		},
+		{
+			name:           "native gemini thinkingLevel and includeThoughts",
+			sourceFormat:   sdktranslator.FormatGemini,
+			payload:        `{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"thinkingConfig":{"thinkingLevel":"high","includeThoughts":true}}}`,
+			wantLevel:      "high",
+			wantIncludeSet: true,
+		},
+		{
+			name:           "openai chat reasoning_effort to unknown gemini",
+			sourceFormat:   sdktranslator.FormatOpenAI,
+			payload:        `{"model":"gemini-helium","messages":[{"role":"user","content":"hi"}],"reasoning_effort":"high"}`,
+			wantBudget:     24576,
+			wantIncludeSet: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var upstreamBody []byte
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, errRead := io.ReadAll(r.Body)
+				if errRead != nil {
+					t.Fatalf("read request body: %v", errRead)
+				}
+				upstreamBody = append([]byte(nil), body...)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":1,"totalTokenCount":2}}`))
+			}))
+			defer server.Close()
+
+			exec := NewGeminiExecutor(&config.Config{})
+			auth := &cliproxyauth.Auth{Attributes: map[string]string{
+				"api_key":  "test-key",
+				"base_url": server.URL,
+			}}
+			req := cliproxyexecutor.Request{
+				Model:   "gemini-helium",
+				Payload: []byte(tc.payload),
+				Metadata: map[string]any{
+					"cliproxy.resolved_api_key_model_info": resolvedInfo,
+				},
+			}
+
+			if _, errExec := exec.Execute(context.Background(), auth, req, cliproxyexecutor.Options{
+				SourceFormat:    tc.sourceFormat,
+				ResponseFormat:  tc.sourceFormat,
+				OriginalRequest: []byte(tc.payload),
+			}); errExec != nil {
+				t.Fatalf("Execute() error = %v", errExec)
+			}
+
+			if tc.wantIncludeSet {
+				if got := ojson.GetBytes(upstreamBody, "generationConfig.thinkingConfig.includeThoughts"); !got.Exists() || !got.Bool() {
+					t.Fatalf("upstream includeThoughts = %v (exists=%v), want true; body=%s", got.Bool(), got.Exists(), upstreamBody)
+				}
+			}
+			if tc.wantLevel != "" {
+				if got := ojson.GetBytes(upstreamBody, "generationConfig.thinkingConfig.thinkingLevel").String(); got != tc.wantLevel {
+					t.Fatalf("upstream thinkingLevel = %q, want %q; body=%s", got, tc.wantLevel, upstreamBody)
+				}
+			}
+			if tc.wantBudget > 0 {
+				if got := ojson.GetBytes(upstreamBody, "generationConfig.thinkingConfig.thinkingBudget").Int(); got != tc.wantBudget {
+					t.Fatalf("upstream thinkingBudget = %d, want %d; body=%s", got, tc.wantBudget, upstreamBody)
+				}
+			}
+		})
 	}
 }

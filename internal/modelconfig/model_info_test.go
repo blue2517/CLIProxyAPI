@@ -86,7 +86,7 @@ func TestResolveModelInfoConfiguredThinkingKeepsCatalogDisableType(t *testing.T)
 	}
 }
 
-func TestResolveModelInfoUnknownModelKeepsMissingCapability(t *testing.T) {
+func TestResolveModelInfoUnknownModelStaysUserDefined(t *testing.T) {
 	info := ResolveModelInfo("unknown-configured-model", "claude", nil)
 	if info == nil {
 		t.Fatal("ResolveModelInfo() = nil")
@@ -94,7 +94,23 @@ func TestResolveModelInfoUnknownModelKeepsMissingCapability(t *testing.T) {
 	if info.Thinking != nil {
 		t.Fatalf("unknown model thinking = %+v, want nil", info.Thinking)
 	}
-	if info.UserDefined {
-		t.Fatal("unknown configured model must use its exact bound capability")
+	if !info.UserDefined {
+		t.Fatal("unknown configured model without explicit thinking must stay user-defined for passthrough")
+	}
+
+	knownNonThinking := ResolveModelInfo("claude-3-5-haiku-20241022", "claude", nil)
+	if knownNonThinking == nil {
+		t.Fatal("ResolveModelInfo(known non-thinking) = nil")
+	}
+	if knownNonThinking.Thinking != nil {
+		t.Fatalf("known non-thinking model thinking = %+v, want nil", knownNonThinking.Thinking)
+	}
+	if knownNonThinking.UserDefined {
+		t.Fatal("known static non-thinking model must not be user-defined")
+	}
+
+	explicit := ResolveModelInfo("unknown-configured-model", "gemini", &registry.ThinkingSupport{Levels: []string{"low", "high"}})
+	if explicit == nil || explicit.Thinking == nil || explicit.UserDefined {
+		t.Fatalf("explicit thinking config = %+v, want non-user-defined with explicit thinking", explicit)
 	}
 }

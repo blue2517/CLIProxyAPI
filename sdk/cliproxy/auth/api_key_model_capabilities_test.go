@@ -203,21 +203,63 @@ func TestAttachResolvedAPIKeyModelInfoSupportsKeylessOpenAICompatibility(t *test
 func TestAttachResolvedAPIKeyModelInfoBindsUnknownConfiguredCapability(t *testing.T) {
 	manager := NewManager(nil, nil, nil)
 	auth := configuredCapabilityTestAuth("auth-fallback", "key-fallback")
-	manager.SetConfig(&internalconfig.Config{ClaudeKey: []internalconfig.ClaudeKey{{
-		APIKey: "key-fallback",
-		Prefix: "tenant",
-		Models: []internalconfig.ClaudeModel{{Name: "unknown-upstream", Alias: "unknown-public"}},
-	}}})
+	manager.SetConfig(&internalconfig.Config{
+		ClaudeKey: []internalconfig.ClaudeKey{{
+			APIKey: "key-fallback",
+			Prefix: "tenant",
+			Models: []internalconfig.ClaudeModel{{Name: "unknown-upstream", Alias: "unknown-public"}},
+		}},
+		GeminiKey: []internalconfig.GeminiKey{{
+			APIKey: "gemini-key",
+			Prefix: "tenant",
+			Models: []internalconfig.GeminiModel{{Name: "gemini-helium"}},
+		}},
+		OpenAICompatibility: []internalconfig.OpenAICompatibility{{
+			Name: "compat-img",
+			APIKeyEntries: []internalconfig.OpenAICompatibilityAPIKey{{
+				APIKey: "compat-key",
+			}},
+			Models: []internalconfig.OpenAICompatibilityModel{{
+				Name:  "custom-image-model",
+				Image: true,
+			}},
+		}},
+	})
 	registerCapabilityTestAuth(t, manager, auth)
 
 	req := manager.attachResolvedAPIKeyModelInfo(cliproxyexecutor.Request{}, auth, "tenant/unknown-public", "unknown-upstream")
 	info, ok := ResolvedAPIKeyModelInfo(req)
-	if !ok || info == nil || info.UserDefined || info.Thinking != nil {
-		t.Fatalf("ResolvedAPIKeyModelInfo() = (%+v, %t), want authoritative empty capability", info, ok)
+	if !ok || info == nil || !info.UserDefined || info.Thinking != nil {
+		t.Fatalf("ResolvedAPIKeyModelInfo() = (%+v, %t), want user-defined passthrough capability", info, ok)
 	}
 	fallbackReq := manager.attachResolvedAPIKeyModelInfo(cliproxyexecutor.Request{}, auth, "tenant/not-configured", "not-configured")
 	if fallbackInfo, fallbackOK := ResolvedAPIKeyModelInfo(fallbackReq); fallbackOK || fallbackInfo != nil {
 		t.Fatalf("unconfigured model info = (%+v, %t), want registry fallback", fallbackInfo, fallbackOK)
+	}
+
+	geminiAuth := configuredCapabilityTestAuth("auth-gemini-unknown", "gemini-key")
+	geminiAuth.Provider = "gemini"
+	registerCapabilityTestAuth(t, manager, geminiAuth)
+	geminiReq := manager.attachResolvedAPIKeyModelInfo(cliproxyexecutor.Request{}, geminiAuth, "tenant/gemini-helium", "gemini-helium")
+	geminiInfo, geminiOK := ResolvedAPIKeyModelInfo(geminiReq)
+	if !geminiOK || geminiInfo == nil || !geminiInfo.UserDefined || geminiInfo.Thinking != nil {
+		t.Fatalf("gemini unknown model info = (%+v, %t), want user-defined passthrough capability", geminiInfo, geminiOK)
+	}
+
+	compatAuth := &Auth{
+		ID:       "auth-compat-img",
+		Provider: "openai-compatibility:compat-img",
+		Attributes: map[string]string{
+			AttributeAPIKey: "compat-key",
+			"compat_name":   "compat-img",
+			"provider_key":  "openai-compatibility:compat-img",
+		},
+	}
+	registerCapabilityTestAuth(t, manager, compatAuth)
+	compatReq := manager.attachResolvedAPIKeyModelInfo(cliproxyexecutor.Request{}, compatAuth, "custom-image-model", "custom-image-model")
+	compatInfo, compatOK := ResolvedAPIKeyModelInfo(compatReq)
+	if !compatOK || compatInfo == nil || compatInfo.UserDefined || compatInfo.Thinking != nil {
+		t.Fatalf("compat image model info = (%+v, %t), want non-user-defined nil thinking", compatInfo, compatOK)
 	}
 }
 

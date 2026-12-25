@@ -720,7 +720,7 @@ func normalizeUserDefinedConfig(config ThinkingConfig, fromFormat, toFormat stri
 	if config.Mode != ModeLevel {
 		return config
 	}
-	if toFormat == "claude" {
+	if toFormat == "claude" || isSameProviderFamily(fromFormat, toFormat) {
 		return config
 	}
 	if !isBudgetCapableProvider(toFormat) {

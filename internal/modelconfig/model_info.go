@@ -9,11 +9,13 @@ import (
 
 // ResolveModelInfo returns a private capability snapshot for a configured model.
 // Static capabilities come from the suffix-free upstream name, while explicit
-// configuration takes precedence.
+// configuration takes precedence. Unknown models without explicit thinking
+// configuration stay UserDefined so thinking parameters pass through unchanged.
 func ResolveModelInfo(name, modelType string, support *registry.ThinkingSupport) *registry.ModelInfo {
 	trimmedName := strings.TrimSpace(name)
 	baseName := strings.TrimSpace(thinking.ParseSuffix(trimmedName).ModelName)
 	info := registry.LookupStaticModelInfo(baseName)
+	staticFound := info != nil
 	if info == nil {
 		info = &registry.ModelInfo{}
 	}
@@ -28,7 +30,7 @@ func ResolveModelInfo(name, modelType string, support *registry.ThinkingSupport)
 		}
 		info.Thinking = normalized
 	}
-	info.UserDefined = false
+	info.UserDefined = !staticFound && support == nil
 	return info
 }
 
